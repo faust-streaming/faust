@@ -635,8 +635,9 @@ class TestConsumer:
 
         await consumer.perform_seek()
 
-        assert consumer._read_offset[TP1] == 4001
-        assert consumer._read_offset[TP2] == 0
+        # read offset is the last offset read, one before the position
+        assert consumer._read_offset[TP1] == 4000
+        assert consumer._read_offset[TP2] is None
 
         assert consumer._committed_offset[TP1] == 4001
         assert consumer._committed_offset[TP2] is None
@@ -653,7 +654,7 @@ class TestConsumer:
 
         await consumer.seek(TP1, 401)
 
-        assert consumer._read_offset[TP1] == 401
+        assert consumer._read_offset[TP1] == 400
         consumer._seek.assert_called_once_with(TP1, 401)
 
     def test_stop_flow(self, *, consumer):
@@ -1093,7 +1094,10 @@ class TestConsumer:
                 11,
             ),
             (TP1, [3, 4], IntervalTree(), None),
-            (TP1, [3, 4], IntervalTree([Interval(2, 3)]), 5),
+            # offset 1 (the committed offset) is still being processed.
+            (TP1, [3, 4], IntervalTree([Interval(2, 3)]), None),
+            (TP1, [3, 4], IntervalTree([Interval(1, 3)]), 5),
+            (TP1, [2, 3, 4], IntervalTree(), None),
         ],
     )
     def test_new_offset_with_gaps(self, tp, acked, gaps, expected_offset, *, consumer):
@@ -1101,6 +1105,37 @@ class TestConsumer:
         consumer._acked[tp] = acked
         consumer._gap[tp] = gaps
         assert consumer._new_offset(tp) == expected_offset
+
+    def test_new_offset__does_not_skip_unacked_committed_offset(self, *, consumer):
+        # Regression test for #606: with concurrency > 1 the message at
+        # the committed offset may still be processing while later ones
+        # are acked.  Committing past it would lose the message on crash.
+        tp = TP1
+        consumer._committed_offset[tp] = 2585
+        consumer._acked[tp] = [2586, 2587, 2588]
+        consumer._acked_index[tp] = {2586, 2587, 2588}
+
+        assert consumer._new_offset(tp) is None
+        assert consumer._acked[tp] == [2586, 2587, 2588]
+
+        # once the slow message is acked everything can be committed.
+        consumer._acked[tp].append(2585)
+        consumer._acked_index[tp].add(2585)
+        assert consumer._new_offset(tp) == 2589
+
+    def test_new_offset__committed_offset_zero(self, *, consumer):
+        tp = TP1
+        consumer._committed_offset[tp] = 0
+        consumer._acked[tp] = [1, 2]
+        assert consumer._new_offset(tp) is None
+
+    def test_new_offset__committed_offset_missing(self, *, consumer):
+        # e.g. a transaction marker sits at the committed offset.
+        tp = TP1
+        consumer._committed_offset[tp] = 10
+        consumer._acked[tp] = [11, 12]
+        consumer._gap[tp] = IntervalTree([Interval(10, 11)])
+        assert consumer._new_offset(tp) == 13
 
     @pytest.mark.asyncio
     async def test_on_task_error(self, *, consumer):
@@ -1113,6 +1148,16 @@ class TestConsumer:
         tp = TP1
         consumer._committed_offset[tp] = 299
         await consumer._add_gap(TP1, 300, 343)
+
+        assert consumer._gap[tp] == IntervalTree([Interval(300, 344)])
+
+    @pytest.mark.asyncio
+    async def test__add_gap__includes_committed_offset(self, *, consumer):
+        # The committed offset is the next offset to process, so it can
+        # itself be part of a gap.
+        tp = TP1
+        consumer._committed_offset[tp] = 300
+        await consumer._add_gap(TP1, 299, 343)
 
         assert consumer._gap[tp] == IntervalTree([Interval(300, 344)])
 

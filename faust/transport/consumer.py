@@ -568,7 +568,7 @@ class Consumer(Service, ConsumerT):
         _committed_offsets = await self.seek_to_committed()
         read_offset.update(
             {
-                tp: offset if offset is not None and offset >= 0 else None
+                tp: self._read_offset_for_position(offset)
                 for tp, offset in _committed_offsets.items()
             }
         )
@@ -590,7 +590,18 @@ class Consumer(Service, ConsumerT):
         # reset livelock detection
         await self._seek(partition, offset)
         # set new read offset so we will reread messages
-        self._read_offset[ensure_TP(partition)] = offset if offset else None
+        self._read_offset[ensure_TP(partition)] = self._read_offset_for_position(offset)
+
+    @staticmethod
+    def _read_offset_for_position(offset: Optional[int]) -> Optional[int]:
+        # ``_read_offset`` is the offset of the last message read, while a
+        # seek position (and a committed offset) is the offset of the *next*
+        # message to read.  Store ``position - 1`` so that gap detection in
+        # ``_drain_messages`` also notices a missing message right at the
+        # position (e.g. a transaction marker at the committed offset).
+        if offset is None or offset <= 0:
+            return None
+        return offset - 1
 
     @abc.abstractmethod
     async def _seek(self, partition: TP, offset: int) -> None: ...
@@ -1128,17 +1139,17 @@ class Consumer(Service, ConsumerT):
                     gap_for_tp.chop(0, new_max_offset)
             acked.sort()
 
-            # We iterate over it until we handle gap in the head of acked queue
-            # then return the previous committed offset.
+            # The committed offset is the offset of the next message to
+            # process, so everything from it up to the first acked offset
+            # must be acked (or known to be missing) before we can move on.
             # For example if acked[tp] is:
             #    34 35 36 37
-            #  ^-- gap
-            # self._committed_offset[tp] is 31
-            # the return value will be None (the same as 31)
+            #  ^-- gap: 32 and 33 are still being processed
+            # self._committed_offset[tp] is 32
+            # the return value will be None (nothing new to commit).
             committed_offset = self._committed_offset[tp]
-            if committed_offset:
-                if min(acked) - committed_offset > 1:
-                    return None
+            if committed_offset is not None and acked[0] > committed_offset:
+                return None
 
             # Note: acked is always kept sorted.
             # find first list of consecutive numbers
@@ -1158,7 +1169,9 @@ class Consumer(Service, ConsumerT):
         committed = self._committed_offset[tp]
         gap_for_tp = self._gap[tp]
         if committed is not None:
-            offset_from = max(offset_from, committed + 1)
+            # committed is the next offset to process, so it may itself
+            # be missing.
+            offset_from = max(offset_from, committed)
         # intervaltree intervals exclude the end
         if offset_from <= offset_to:
             gap_for_tp.addi(offset_from, offset_to + 1)
@@ -1209,7 +1222,7 @@ class Consumer(Service, ConsumerT):
                         if r_offset is None or offset >= r_offset:
                             gap = offset - (r_offset or 0)
                             # We have a gap in income messages
-                            if gap > 1 and r_offset:
+                            if gap > 1 and r_offset is not None:
                                 acks_enabled = acks_enabled_for(message.topic)
                                 if acks_enabled:
                                     await self._add_gap(tp, r_offset + 1, offset)
