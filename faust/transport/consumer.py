@@ -573,7 +573,7 @@ class Consumer(Service, ConsumerT):
             }
         )
         committed_offsets = {
-            ensure_TP(tp): offset if offset else None
+            ensure_TP(tp): offset
             for tp, offset in _committed_offsets.items()
             if offset is not None
         }
@@ -599,7 +599,7 @@ class Consumer(Service, ConsumerT):
         # message to read.  Store ``position - 1`` so that gap detection in
         # ``_drain_messages`` also notices a missing message right at the
         # position (e.g. a transaction marker at the committed offset).
-        if offset is None or offset <= 0:
+        if offset is None or offset < 0:
             return None
         return offset - 1
 
@@ -1225,7 +1225,8 @@ class Consumer(Service, ConsumerT):
                             if gap > 1 and r_offset is not None:
                                 acks_enabled = acks_enabled_for(message.topic)
                                 if acks_enabled:
-                                    await self._add_gap(tp, r_offset + 1, offset)
+                                    # _add_gap includes both endpoints.
+                                    await self._add_gap(tp, r_offset + 1, offset - 1)
                             if commit_every is not None:
                                 if self._n_acked >= commit_every:
                                     self._n_acked = 0

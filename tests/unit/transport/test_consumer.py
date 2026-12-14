@@ -637,10 +637,10 @@ class TestConsumer:
 
         # read offset is the last offset read, one before the position
         assert consumer._read_offset[TP1] == 4000
-        assert consumer._read_offset[TP2] is None
+        assert consumer._read_offset[TP2] == -1
 
         assert consumer._committed_offset[TP1] == 4001
-        assert consumer._committed_offset[TP2] is None
+        assert consumer._committed_offset[TP2] == 0
 
     @pytest.mark.asyncio
     async def test_commit__client_only(self, *, consumer):
@@ -1136,6 +1136,48 @@ class TestConsumer:
         consumer._acked[tp] = [11, 12]
         consumer._gap[tp] = IntervalTree([Interval(10, 11)])
         assert consumer._new_offset(tp) == 13
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "committed, offsets, in_flight",
+        [
+            (10, [11, 12], 11),  # missing at the seek position
+            (20, [20, 23, 24], 23),  # missing mid-stream
+            (0, [1, 2], 1),  # missing at the start of the partition
+            (0, [0, 1, 2], 0),  # offset zero is still being processed
+        ],
+    )
+    async def test_drain_messages__gap_before_in_flight(
+        self, committed, offsets, in_flight, *, consumer
+    ):
+        consumer.seek_to_committed = AsyncMock(return_value={TP1: committed})
+        await consumer.perform_seek()
+        fetcher = Mock(_stopped=asyncio.Event())
+        messages = [
+            Mock(tp=TP1, topic=TP1.topic, offset=offset, acked=False)
+            for offset in offsets
+        ]
+
+        async def getmany(timeout):
+            for message in messages:
+                yield TP1, message
+            fetcher._stopped.set()
+
+        async def callback(message):
+            if message.offset != in_flight:
+                consumer.ack(message)
+
+        consumer.getmany = getmany
+        consumer.callback = callback
+        with patch.object(consumer.app.topics, "acks_enabled_for", return_value=True):
+            await consumer._drain_messages(fetcher)
+            expected = in_flight if in_flight > committed else None
+            assert consumer._new_offset(TP1) == expected
+            if expected is not None:
+                consumer._committed_offset[TP1] = expected
+
+            consumer.ack(messages[offsets.index(in_flight)])
+            assert consumer._new_offset(TP1) == offsets[-1] + 1
 
     @pytest.mark.asyncio
     async def test_on_task_error(self, *, consumer):
