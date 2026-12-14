@@ -1169,6 +1169,56 @@ class TestConsumer:
 
         assert consumer._gap[tp] == IntervalTree()
 
+    async def _drain(self, consumer, tp, offsets):
+        # Feed ``offsets`` through _drain_messages once, as getmany would.
+        fetcher = Mock(name="fetcher")
+        fetcher._stopped = asyncio.Event()
+
+        async def getmany(timeout):
+            for offset in offsets:
+                yield tp, Mock(name=f"message{offset}", offset=offset, topic=tp.topic)
+            fetcher._stopped.set()
+
+        consumer.getmany = getmany
+        consumer.callback = Mock(name="callback")
+        consumer.wait_first = AsyncMock(name="wait_first")
+        consumer.sleep = AsyncMock(name="sleep")
+        consumer._commit_every = None
+        consumer.app.topics.acks_enabled_for = Mock(return_value=True)
+        await consumer._drain_messages(fetcher)
+
+    @pytest.mark.asyncio
+    async def test_drain__gap_at_committed_offset_excludes_received_message(
+        self, *, consumer
+    ):
+        # Offset 10 is a transaction marker, so the first message read
+        # after seeking to the committed offset (10) is 11. 11 is still
+        # processing when 12 is acked: the gap must cover only 10, or 11
+        # counts as done and is lost on crash.
+        tp = TP1
+        consumer._committed_offset[tp] = 10
+        consumer._read_offset[tp] = 9  # position 10, after seek
+        await self._drain(consumer, tp, [11, 12])
+
+        assert consumer._gap[tp] == IntervalTree([Interval(10, 11)])
+        consumer._acked[tp] = [12]
+        consumer._acked_index[tp] = {12}
+        assert consumer._new_offset(tp) == 11
+
+    @pytest.mark.asyncio
+    async def test_drain__gap_mid_stream_excludes_received_message(self, *, consumer):
+        # Read up to 20, 21-22 missing, 23 still processing, 24 acked:
+        # must not commit past 23.
+        tp = TP1
+        consumer._committed_offset[tp] = 21
+        consumer._read_offset[tp] = 20
+        await self._drain(consumer, tp, [23, 24])
+
+        assert consumer._gap[tp] == IntervalTree([Interval(21, 23)])
+        consumer._acked[tp] = [24]
+        consumer._acked_index[tp] = {24}
+        assert consumer._new_offset(tp) == 23
+
     @pytest.mark.asyncio
     async def test_commit_handler(self, *, consumer):
         i = 0

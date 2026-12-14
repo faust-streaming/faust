@@ -1225,7 +1225,10 @@ class Consumer(Service, ConsumerT):
                             if gap > 1 and r_offset is not None:
                                 acks_enabled = acks_enabled_for(message.topic)
                                 if acks_enabled:
-                                    await self._add_gap(tp, r_offset + 1, offset)
+                                    # _add_gap's end is inclusive, and
+                                    # ``offset`` is the message just read,
+                                    # so the gap ends one before it.
+                                    await self._add_gap(tp, r_offset + 1, offset - 1)
                             if commit_every is not None:
                                 if self._n_acked >= commit_every:
                                     self._n_acked = 0
