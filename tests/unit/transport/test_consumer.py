@@ -635,8 +635,9 @@ class TestConsumer:
 
         await consumer.perform_seek()
 
-        assert consumer._read_offset[TP1] == 4001
-        assert consumer._read_offset[TP2] == 0
+        # read offset is the last offset read, one before the position
+        assert consumer._read_offset[TP1] == 4000
+        assert consumer._read_offset[TP2] is None
 
         assert consumer._committed_offset[TP1] == 4001
         assert consumer._committed_offset[TP2] is None
@@ -653,7 +654,7 @@ class TestConsumer:
 
         await consumer.seek(TP1, 401)
 
-        assert consumer._read_offset[TP1] == 401
+        assert consumer._read_offset[TP1] == 400
         consumer._seek.assert_called_once_with(TP1, 401)
 
     def test_stop_flow(self, *, consumer):
@@ -1093,7 +1094,10 @@ class TestConsumer:
                 11,
             ),
             (TP1, [3, 4], IntervalTree(), None),
-            (TP1, [3, 4], IntervalTree([Interval(2, 3)]), 5),
+            # offset 1 (the committed offset) is still being processed.
+            (TP1, [3, 4], IntervalTree([Interval(2, 3)]), None),
+            (TP1, [3, 4], IntervalTree([Interval(1, 3)]), 5),
+            (TP1, [2, 3, 4], IntervalTree(), None),
         ],
     )
     def test_new_offset_with_gaps(self, tp, acked, gaps, expected_offset, *, consumer):
@@ -1101,6 +1105,37 @@ class TestConsumer:
         consumer._acked[tp] = acked
         consumer._gap[tp] = gaps
         assert consumer._new_offset(tp) == expected_offset
+
+    def test_new_offset__does_not_skip_unacked_committed_offset(self, *, consumer):
+        # Regression test for #606: with concurrency > 1 the message at
+        # the committed offset may still be processing while later ones
+        # are acked.  Committing past it would lose the message on crash.
+        tp = TP1
+        consumer._committed_offset[tp] = 2585
+        consumer._acked[tp] = [2586, 2587, 2588]
+        consumer._acked_index[tp] = {2586, 2587, 2588}
+
+        assert consumer._new_offset(tp) is None
+        assert consumer._acked[tp] == [2586, 2587, 2588]
+
+        # once the slow message is acked everything can be committed.
+        consumer._acked[tp].append(2585)
+        consumer._acked_index[tp].add(2585)
+        assert consumer._new_offset(tp) == 2589
+
+    def test_new_offset__committed_offset_zero(self, *, consumer):
+        tp = TP1
+        consumer._committed_offset[tp] = 0
+        consumer._acked[tp] = [1, 2]
+        assert consumer._new_offset(tp) is None
+
+    def test_new_offset__committed_offset_missing(self, *, consumer):
+        # e.g. a transaction marker sits at the committed offset.
+        tp = TP1
+        consumer._committed_offset[tp] = 10
+        consumer._acked[tp] = [11, 12]
+        consumer._gap[tp] = IntervalTree([Interval(10, 11)])
+        assert consumer._new_offset(tp) == 13
 
     @pytest.mark.asyncio
     async def test_on_task_error(self, *, consumer):
@@ -1117,12 +1152,72 @@ class TestConsumer:
         assert consumer._gap[tp] == IntervalTree([Interval(300, 344)])
 
     @pytest.mark.asyncio
+    async def test__add_gap__includes_committed_offset(self, *, consumer):
+        # The committed offset is the next offset to process, so it can
+        # itself be part of a gap.
+        tp = TP1
+        consumer._committed_offset[tp] = 300
+        await consumer._add_gap(TP1, 299, 343)
+
+        assert consumer._gap[tp] == IntervalTree([Interval(300, 344)])
+
+    @pytest.mark.asyncio
     async def test__add_gap__previous_to_committed(self, *, consumer):
         tp = TP1
         consumer._committed_offset[tp] = 400
         await consumer._add_gap(TP1, 300, 343)
 
         assert consumer._gap[tp] == IntervalTree()
+
+    async def _drain(self, consumer, tp, offsets):
+        # Feed ``offsets`` through _drain_messages once, as getmany would.
+        fetcher = Mock(name="fetcher")
+        fetcher._stopped = asyncio.Event()
+
+        async def getmany(timeout):
+            for offset in offsets:
+                yield tp, Mock(name=f"message{offset}", offset=offset, topic=tp.topic)
+            fetcher._stopped.set()
+
+        consumer.getmany = getmany
+        consumer.callback = Mock(name="callback")
+        consumer.wait_first = AsyncMock(name="wait_first")
+        consumer.sleep = AsyncMock(name="sleep")
+        consumer._commit_every = None
+        consumer.app.topics.acks_enabled_for = Mock(return_value=True)
+        await consumer._drain_messages(fetcher)
+
+    @pytest.mark.asyncio
+    async def test_drain__gap_at_committed_offset_excludes_received_message(
+        self, *, consumer
+    ):
+        # Offset 10 is a transaction marker, so the first message read
+        # after seeking to the committed offset (10) is 11. 11 is still
+        # processing when 12 is acked: the gap must cover only 10, or 11
+        # counts as done and is lost on crash.
+        tp = TP1
+        consumer._committed_offset[tp] = 10
+        consumer._read_offset[tp] = 9  # position 10, after seek
+        await self._drain(consumer, tp, [11, 12])
+
+        assert consumer._gap[tp] == IntervalTree([Interval(10, 11)])
+        consumer._acked[tp] = [12]
+        consumer._acked_index[tp] = {12}
+        assert consumer._new_offset(tp) == 11
+
+    @pytest.mark.asyncio
+    async def test_drain__gap_mid_stream_excludes_received_message(self, *, consumer):
+        # Read up to 20, 21-22 missing, 23 still processing, 24 acked:
+        # must not commit past 23.
+        tp = TP1
+        consumer._committed_offset[tp] = 21
+        consumer._read_offset[tp] = 20
+        await self._drain(consumer, tp, [23, 24])
+
+        assert consumer._gap[tp] == IntervalTree([Interval(21, 23)])
+        consumer._acked[tp] = [24]
+        consumer._acked_index[tp] = {24}
+        assert consumer._new_offset(tp) == 23
 
     @pytest.mark.asyncio
     async def test_commit_handler(self, *, consumer):
