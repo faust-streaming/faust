@@ -1014,8 +1014,9 @@ class AIOKafkaConsumerThread(ConsumerThread):
         for tp, offset in partitions.items():
             self.log.dev("SEEK %r -> %r", tp, offset)
             consumer.seek(tp, offset)
-            if offset > 0:
-                self.consumer._read_offset[tp] = offset
+            read_offset = self.consumer._read_offset_for_position(offset)
+            if read_offset is not None:
+                self.consumer._read_offset[tp] = read_offset
             elif tp in self.consumer._read_offset.keys():
                 del self.consumer._read_offset[tp]
         await asyncio.wait_for(
