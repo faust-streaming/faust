@@ -83,6 +83,15 @@ class Test_Table:
         self.assert_wrapper(with_wrapper, table)
         self.assert_current(with_wrapper, patch_current)
 
+    def test_tumbling_key_index_inherits_store_options(self, *, app):
+        options = {"namespace": "transactions", "ttl": 3600}
+        table = app.Table("totals", options=options)
+
+        index = table.tumbling(60, key_index=True).key_index_table
+
+        assert index.name == "totals-key_index"
+        assert index.options == options
+
     def assert_wrapper(self, wrapper, table, window=None):
         assert wrapper.table is table
         t = wrapper.table

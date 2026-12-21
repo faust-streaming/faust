@@ -492,6 +492,8 @@ class Collection(Service, CollectionT):
 
     def clone(self, **kwargs: Any) -> Any:
         """Clone table instance."""
+        # Keep store credentials out of info() while inheriting store options.
+        kwargs.setdefault("options", self.options)
         return self.__class__(**{**self.info(), **kwargs})
 
     def combine(self, *nodes: JoinableT, **kwargs: Any) -> StreamT:
