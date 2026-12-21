@@ -195,7 +195,7 @@ class TestRecovery:
             seek_wait=AsyncMock(),
         )
         recovery._generation_id = app.consumer_generation_id
-        recovery.in_recovery = True
+        recovery._set_recovery_started()
         recovery.active_offsets.update({TP1: 2, TP2: 7})
         recovery.active_highwaters.update({TP1: 9, TP2: 7})
         return app.consumer
