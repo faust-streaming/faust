@@ -300,10 +300,49 @@ class TestRecovery:
         consumer.seek_wait.assert_called_once_with(
             {
                 TP1: 0,
-                TP2: 1001,
-                TP3: 2002,
+                TP2: 1002,
+                TP3: 2003,
             }
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("start", [0, 42])
+    async def test_empty_changelog(self, *, recovery, start):
+        consumer = Mock(
+            earliest_offsets=AsyncMock(return_value={TP1: start}),
+            highwaters=AsyncMock(return_value={TP1: start}),
+            seek_wait=AsyncMock(),
+        )
+        recovery.active_offsets[TP1] = None
+        await recovery._build_offsets(
+            consumer, {TP1}, recovery.active_offsets, "active"
+        )
+        await recovery._build_highwaters(
+            consumer, {TP1}, recovery.active_highwaters, "active"
+        )
+        await recovery._seek_offsets(consumer, {TP1}, recovery.active_offsets, "active")
+
+        consumer.seek_wait.assert_called_once_with({TP1: start})
+        assert not recovery.need_recovery()
+
+    def test_empty_standby(self, *, recovery, tables):
+        recovery.standby_offsets.update({TP1: -1, TP2: 41})
+        recovery.standby_highwaters.update({TP1: -1, TP2: 41})
+        recovery.standbys_pending = True
+        recovery._maybe_signal_standbys_ready()
+        recovery._maybe_signal_standbys_ready()
+        tables.on_standbys_ready.assert_called_once_with()
+
+    def test_standby_waits_for_offset_zero(self, *, recovery, tables):
+        recovery.standby_offsets.update({TP1: -1, TP2: 50})
+        recovery.standby_highwaters.update({TP1: 0, TP2: 49})
+        recovery.standbys_pending = True
+        assert recovery.standby_remaining_total() == 1
+        recovery._maybe_signal_standbys_ready()
+        tables.on_standbys_ready.assert_not_called()
+        recovery.standby_offsets[TP1] = 0
+        recovery._maybe_signal_standbys_ready()
+        tables.on_standbys_ready.assert_called_once_with()
 
     def test_flush_buffers(self, *, recovery):
         recovery.buffers.update(

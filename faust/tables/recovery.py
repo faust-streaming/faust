@@ -271,6 +271,7 @@ class Recovery(Service):
         for tp in revoked:
             self.revoke(tp)
 
+        self.standbys_pending = False
         self.standby_tps.clear()
         self.active_tps.clear()
         self.actives_for_table.clear()
@@ -342,9 +343,7 @@ class Recovery(Service):
         standby_offsets = self.standby_offsets
         standby_highwaters = self.standby_highwaters
         assigned_active_tps = self.active_tps
-        assigned_standby_tps = self.standby_tps
         active_offsets = self.active_offsets
-        standby_offsets = self.standby_offsets
         active_highwaters = self.active_highwaters
         while not self.should_stop:
             self.log.dev("WAITING FOR NEXT RECOVERY TO START")
@@ -382,7 +381,6 @@ class Recovery(Service):
                     continue
 
                 self._set_recovery_started()
-                self.standbys_pending = True
                 # Must flush any buffers before starting rebalance.
                 T(self.flush_buffers)()
                 producer = cast(_App, self.app)._producer
@@ -422,14 +420,6 @@ class Recovery(Service):
                                 ),
                             )
 
-                self.log.dev("Build offsets for standby partitions")
-                await self._wait(
-                    T(self._build_offsets)(
-                        consumer, assigned_standby_tps, standby_offsets, "standby"
-                    ),
-                    timeout=self.app.conf.broker_request_timeout,
-                )
-
                 self.log.dev("Seek offsets for active partitions")
                 await self._wait(
                     T(self._seek_offsets)(
@@ -443,7 +433,6 @@ class Recovery(Service):
 
                 if self.need_recovery():
                     self._set_recovery_started()
-                    self.standbys_pending = True
                     self.log.info("Restoring state from changelog topics...")
                     T(consumer.resume_partitions)(active_tps)
                     # Resume partitions and start fetching.
@@ -500,9 +489,9 @@ class Recovery(Service):
                 if standby_tps:
                     self.log.info("Starting standby partitions...")
 
-                    self.log.dev("Seek standby offsets")
+                    self.log.dev("Build standby offsets")
                     await self._wait(
-                        T(self._seek_offsets)(
+                        T(self._build_offsets)(
                             consumer, standby_tps, standby_offsets, "standby"
                         ),
                         timeout=self.app.conf.broker_request_timeout,
@@ -533,6 +522,14 @@ class Recovery(Service):
                                     ),
                                 )
 
+                    self.log.dev("Seek standby offsets")
+                    await self._wait(
+                        T(self._seek_offsets)(
+                            consumer, standby_tps, standby_offsets, "standby"
+                        ),
+                        timeout=self.app.conf.broker_request_timeout,
+                    )
+
                     if tracer is not None and span:
                         self._standbys_span = tracer.start_span(
                             "recovery-standbys",
@@ -540,6 +537,9 @@ class Recovery(Service):
                             tags={"Standby-Stats": self.standby_stats()},
                         )
                         self.app._span_add_default_tags(span)
+                    # Empty partitions have no event to signal completion.
+                    self.standbys_pending = True
+                    self._maybe_signal_standbys_ready()
                     self.log.dev("Resume standby partitions")
                     T(consumer.resume_partitions)(standby_tps)
                     T(self.app.flow_control.resume)()
@@ -759,15 +759,9 @@ class Recovery(Service):
     async def _seek_offsets(
         self, consumer: ConsumerT, tps: Set[TP], offsets: Counter[TP], title: str
     ) -> None:
-        # Seek to new offsets
-        new_offsets = {}
-        for tp in tps:
-            offset = offsets[tp]
-            if offset == -1:
-                offset = 0
-            new_offsets[tp] = offset
-        # FIXME Remove check when fixed offset-1 discrepancy
-        await consumer.seek_wait(new_offsets)
+        # We track the last applied record. Kafka seeks to the next record,
+        # which is the log end when retention has emptied the partition.
+        await consumer.seek_wait({tp: offsets[tp] + 1 for tp in tps})
 
     @Service.task
     async def _slurp_changelogs(self) -> None:
@@ -903,17 +897,19 @@ class Recovery(Service):
 
                 await _maybe_signal_recovery_end()
 
-                standby_ready = (
-                    self._standbys_span is None and self.tables.standbys_ready
-                )
-                if not standby_ready and not self.standby_remaining_total():
-                    logger.debug("Completed standby partition fetch")
-                    if self._standbys_span:
-                        finish_span(self._standbys_span)
-                        self._standbys_span = None
-                    self.tables.on_standbys_ready()
+                if not is_active:
+                    self._maybe_signal_standbys_ready()
             except Exception as ex:
                 logger.warning(f"Error in recovery {ex}")
+
+    def _maybe_signal_standbys_ready(self) -> None:
+        if self.standbys_pending and not self.standby_remaining_total():
+            self.standbys_pending = False
+            logger.debug("Completed standby partition fetch")
+            if self._standbys_span:
+                finish_span(self._standbys_span)
+                self._standbys_span = None
+            self.tables.on_standbys_ready()
 
     def flush_buffers(self) -> None:
         """Flush changelog buffers."""
@@ -944,9 +940,9 @@ class Recovery(Service):
         offsets = self.standby_offsets
         return Counter(
             {
-                tp: highwater - offsets[tp]
+                tp: max(0, highwater - offsets[tp])
                 for tp, highwater in highwaters.items()
-                if highwater >= 0 and offsets[tp] >= 0
+                if highwater >= 0 and offsets[tp] is not None
             }
         )
 
