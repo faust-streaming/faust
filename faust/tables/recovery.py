@@ -666,6 +666,51 @@ class Recovery(Service):
         self.app.on_rebalance_end()
         self.log.info("Worker ready")
 
+    async def _restore_retained_offsets(self) -> bool:
+        """Return whether a retry or rebalance precludes aborted-tx detection."""
+        if self.app.conf.consumer_auto_offset_reset != "latest":
+            return False
+
+        generation = self._generation_id
+        consumer = self.app.consumer
+        pending = {tp for tp, lag in self.active_remaining().items() if lag > 0}
+        if not pending:
+            return False
+
+        def still_recovering() -> bool:
+            return (
+                self.in_recovery
+                and generation == self._generation_id == self.app.consumer_generation_id
+                and not self.signal_recovery_start.is_set()
+                and not self.should_stop
+            )
+
+        # A position at the end alone can also mean buffered records or
+        # aborted transactions. Require the next needed record to have expired.
+        starts = await consumer.earliest_offsets(*pending)
+        retry: dict[TP, int] = {}
+        for tp in pending:
+            if not still_recovering():
+                return True
+            start = starts.get(tp)
+            if start is None or start <= self.active_offsets[tp] + 1:
+                continue
+            position = await consumer.position(tp)
+            if not still_recovering():
+                return True
+            if position is not None and position > self.active_highwaters[tp]:
+                retry[tp] = start
+
+        if not retry:
+            return False
+        await consumer.seek_wait(retry)
+        if still_recovering():
+            for tp, start in retry.items():
+                # Only the deleted prefix is unavailable. The retained suffix
+                # must still flow through the normal changelog buffer.
+                self.active_offsets[tp] = start - 1
+        return True
+
     async def _build_highwaters(
         self, consumer: ConsumerT, tps: Set[TP], destination: Counter[TP], title: str
     ) -> None:
@@ -768,51 +813,6 @@ class Recovery(Service):
             new_offsets[tp] = offset
         # FIXME Remove check when fixed offset-1 discrepancy
         await consumer.seek_wait(new_offsets)
-
-    async def _restore_retained_offsets(self) -> bool:
-        """Retry stalled active changelogs reset to the end by retention."""
-        if self.app.conf.consumer_auto_offset_reset != "latest":
-            return False
-
-        generation = self._generation_id
-        consumer = self.app.consumer
-        pending = {tp for tp, lag in self.active_remaining().items() if lag > 0}
-        if not pending:
-            return False
-
-        def still_recovering() -> bool:
-            return (
-                self.in_recovery
-                and generation == self._generation_id == self.app.consumer_generation_id
-                and not self.signal_recovery_start.is_set()
-                and not self.should_stop
-            )
-
-        # A position at the end alone can also mean buffered records or
-        # aborted transactions. Require the next needed record to have expired.
-        starts = await consumer.earliest_offsets(*pending)
-        retry: dict[TP, int] = {}
-        for tp in pending:
-            if not still_recovering():
-                return True
-            start = starts.get(tp)
-            if start is None or start <= self.active_offsets[tp] + 1:
-                continue
-            position = await consumer.position(tp)
-            if not still_recovering():
-                return True
-            if position is not None and position > self.active_highwaters[tp]:
-                retry[tp] = start
-
-        if not retry:
-            return False
-        await consumer.seek_wait(retry)
-        if still_recovering():
-            for tp, start in retry.items():
-                # Only the deleted prefix is unavailable. The retained suffix
-                # must still flow through the normal changelog buffer.
-                self.active_offsets[tp] = start - 1
-        return True
 
     @Service.task
     async def _slurp_changelogs(self) -> None:
