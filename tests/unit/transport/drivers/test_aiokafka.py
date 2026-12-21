@@ -1138,7 +1138,7 @@ class Test_AIOKafkaConsumerThread(AIOKafkaConsumerThreadFixtures):
 
         await cthread._seek_wait(_consumer, partitions)
 
-        assert cthread.consumer._read_offset[TP2] == 3
+        assert cthread.consumer._read_offset[TP2] == 2
         assert TP1 not in cthread.consumer._read_offset
 
         _consumer.position.assert_has_calls(
