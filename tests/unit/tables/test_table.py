@@ -92,6 +92,14 @@ class Test_Table:
         assert index.name == "totals-key_index"
         assert index.options == options
 
+    @pytest.mark.parametrize("synchronize", [False, True])
+    def test_global_key_index_inherits_assignment(self, *, app, synchronize):
+        table = app.GlobalTable("totals", synchronize_all_active_partitions=synchronize)
+        index = table.tumbling(60, key_index=True).key_index_table
+
+        assert index.is_global
+        assert index.synchronize_all_active_partitions is synchronize
+
     def assert_wrapper(self, wrapper, table, window=None):
         assert wrapper.table is table
         t = wrapper.table
