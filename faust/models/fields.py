@@ -390,11 +390,11 @@ class NumberField(FieldDescriptor[T]):
     def validate(self, value: T) -> Iterable[ValidationError]:
         val = cast(int, value)
         max_ = self.max_value
-        if max_:
+        if max_ is not None:
             if val > max_:
                 yield self.validation_error(f"{self.field} cannot be more than {max_}")
         min_ = self.min_value
-        if min_:
+        if min_ is not None:
             if val < min_:
                 yield self.validation_error(f"{self.field} must be at least {min_}")
 
@@ -449,6 +449,8 @@ class DecimalField(NumberField[Decimal]):
     def validate(self, value: Decimal) -> Iterable[ValidationError]:
         if not value.is_finite():  # check for Inf/NaN/sNaN/qNaN
             yield self.validation_error(f"Illegal value in decimal: {value!r}")
+        else:
+            yield from super().validate(value)
 
         decimal_tuple: Optional[DecimalTuple] = None
 
