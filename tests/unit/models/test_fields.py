@@ -5,7 +5,14 @@ import pytest
 
 from faust import Record
 from faust.exceptions import ValidationError
-from faust.models.fields import BooleanField, BytesField, DecimalField, FieldDescriptor
+from faust.models.fields import (
+    BooleanField,
+    BytesField,
+    DecimalField,
+    FieldDescriptor,
+    FloatField,
+    IntegerField,
+)
 
 
 class X(Record):
@@ -102,6 +109,22 @@ class Test_BooleanField:
         assert field.prepare_value(None, coerce=False) is None
 
 
+class Test_NumberField:
+    @pytest.mark.parametrize("field_type", [IntegerField, FloatField, DecimalField])
+    def test_min_value_zero(self, field_type):
+        f = field_type(min_value=0, field="foo", model=X)
+        assert not list(f.validate(Decimal(0)))
+        (error,) = f.validate(Decimal(-1))
+        assert str(error).startswith("foo must be at least 0")
+
+    @pytest.mark.parametrize("field_type", [IntegerField, FloatField, DecimalField])
+    def test_max_value_zero(self, field_type):
+        f = field_type(max_value=0, field="foo", model=X)
+        assert not list(f.validate(Decimal(0)))
+        (error,) = f.validate(Decimal(1))
+        assert str(error).startswith("foo cannot be more than 0")
+
+
 class Test_DecimalField:
     def test_init_options(self):
         assert DecimalField(max_digits=3).max_digits == 3
@@ -131,6 +154,21 @@ class Test_DecimalField:
         f = DecimalField(coerce=True, field="foo")
         with pytest.raises(ValidationError):
             raise next(f.validate(value))
+
+    def test_min_and_max_value(self):
+        f = DecimalField(min_value=10.0, max_value=1000.0, field="foo", model=X)
+        for value in ("10", "50.5", "1000"):
+            assert not list(f.validate(Decimal(value)))
+        (error,) = f.validate(Decimal("9.99"))
+        assert str(error).startswith("foo must be at least 10.0")
+        (error,) = f.validate(Decimal("1000.01"))
+        assert str(error).startswith("foo cannot be more than 1000.0")
+
+    def test_infinite__with_min_and_max_value(self):
+        f = DecimalField(min_value=10, max_value=1000, field="foo", model=X)
+        for value in ("Inf", "NaN", "sNaN"):
+            (error,) = f.validate(Decimal(value))
+            assert str(error).startswith("Illegal value in decimal")
 
     @pytest.mark.parametrize(
         "value,places,digits",
