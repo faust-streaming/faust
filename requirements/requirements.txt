@@ -15,6 +15,11 @@ terminaltables>=3.1,<4.0
 yarl>=1.0,<2.0
 croniter>=0.3.16
 mypy_extensions
+# faust/transport/drivers/aiokafka.py imports packaging.version at module level
+# to compare aiokafka versions.  It used to come in through aiokafka, but
+# aiokafka 0.15.0 no longer depends on it, so without declaring it here a clean
+# install cannot import the Kafka transport (issue #804).
+packaging>=20.0
 venusian==3.1.0
 # >=3.2.0: every earlier release published an sdist only, so installing it had
 # to run its setup.py -- which imported `setuptools.command.test`, removed in
