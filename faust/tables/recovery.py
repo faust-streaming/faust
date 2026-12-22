@@ -787,6 +787,8 @@ class Recovery(Service):
             # the aiokafka consumer position and draining of the queue
             if timeout and self.app.in_transaction and timeout_count > 1:
                 await detect_aborted_tx()
+                if self.standbys_pending:
+                    await self._check_standby_positions()
             if self.in_recovery and not self.need_recovery():
                 # apply anything stuck in the buffers
                 self.flush_buffers()
@@ -902,14 +904,35 @@ class Recovery(Service):
             except Exception as ex:
                 logger.warning(f"Error in recovery {ex}")
 
+    async def _check_standby_positions(self) -> None:
+        # A transaction marker advances the consumer without producing an
+        # event. Only check after two empty polls, as for active partitions.
+        generation = self.app.consumer_generation_id
+        for tp, remaining in self.standby_remaining().items():
+            if not remaining:
+                continue
+            highwater = self.standby_highwaters[tp]
+            position = await self.app.consumer.position(tp)
+            if generation != self.app.consumer_generation_id:
+                return
+            # Position is the next offset, while highwater is inclusive.
+            if position is None or position <= highwater:
+                return
+        if self.standbys_pending and self.tables.changelog_queue.empty():
+            # Keep applied offsets intact so late records still get applied.
+            self._signal_standbys_ready()
+
     def _maybe_signal_standbys_ready(self) -> None:
         if self.standbys_pending and not self.standby_remaining_total():
-            self.standbys_pending = False
-            logger.debug("Completed standby partition fetch")
-            if self._standbys_span:
-                finish_span(self._standbys_span)
-                self._standbys_span = None
-            self.tables.on_standbys_ready()
+            self._signal_standbys_ready()
+
+    def _signal_standbys_ready(self) -> None:
+        self.standbys_pending = False
+        logger.debug("Completed standby partition fetch")
+        if self._standbys_span:
+            finish_span(self._standbys_span)
+            self._standbys_span = None
+        self.tables.on_standbys_ready()
 
     def flush_buffers(self) -> None:
         """Flush changelog buffers."""

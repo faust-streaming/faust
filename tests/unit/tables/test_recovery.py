@@ -344,6 +344,54 @@ class TestRecovery:
         recovery._maybe_signal_standbys_ready()
         tables.on_standbys_ready.assert_called_once_with()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("position", [None, 10, 11])
+    async def test_standby_marker_position(self, *, recovery, tables, position):
+        recovery.standby_offsets.update({TP1: 9, TP2: 4})
+        recovery.standby_highwaters.update({TP1: 10, TP2: 4})
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = True
+        recovery.app.consumer.position = AsyncMock(return_value=position)
+
+        await recovery._check_standby_positions()
+
+        recovery.app.consumer.position.assert_called_once_with(TP1)
+        assert recovery.standby_offsets[TP1] == 9
+        if position == 11:
+            tables.on_standbys_ready.assert_called_once_with()
+            assert not recovery.standbys_pending
+        else:
+            tables.on_standbys_ready.assert_not_called()
+            assert recovery.standbys_pending
+
+    @pytest.mark.asyncio
+    async def test_standby_marker_waits_for_queue(self, *, recovery, tables):
+        recovery.standby_offsets[TP1] = 9
+        recovery.standby_highwaters[TP1] = 10
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = False
+        recovery.app.consumer.position = AsyncMock(return_value=11)
+
+        await recovery._check_standby_positions()
+        tables.on_standbys_ready.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_standby_marker_during_rebalance(self, *, recovery, tables):
+        app = Mock(consumer_generation_id=1)
+        recovery.app = app
+        recovery.standby_offsets[TP1] = 9
+        recovery.standby_highwaters[TP1] = 10
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = True
+
+        async def position(tp):
+            app.consumer_generation_id = 2
+            return 11
+
+        app.consumer.position = position
+        await recovery._check_standby_positions()
+        tables.on_standbys_ready.assert_not_called()
+
     def test_flush_buffers(self, *, recovery):
         recovery.buffers.update(
             {
