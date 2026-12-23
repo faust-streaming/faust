@@ -1,3 +1,4 @@
+import pytest
 from pytest import approx
 
 from faust.windows import HoppingWindow
@@ -76,3 +77,26 @@ class Test_HoppingWindow:
         assert type(window_ranges[0][1]) == float
         assert window_ranges[0][0] == approx(1603122420.0)
         assert window_ranges[0][1] == approx(1603122479.9)
+
+    @pytest.mark.parametrize(
+        "size,step",
+        [(0.5, 0.5), (1, 0.25), (1, 0.1), (5, 2.5), (2.5, 1)],
+    )
+    @pytest.mark.parametrize("timestamp", [0.7, 1603122451.0, 1603122451.544])
+    def test_ranges__fractional_size_or_step(self, size, step, timestamp):
+        window = HoppingWindow(size, step)
+        ranges = window.ranges(timestamp)
+
+        assert ranges[0] == window.earliest(timestamp)
+        assert ranges[-1] == window.current(timestamp)
+        for start, _ in ranges:
+            assert start <= timestamp < start + size
+
+    def test_ranges__same_start_for_all_timestamps_in_window(self):
+        window = HoppingWindow(1, 0.1)
+        starts = {
+            start
+            for tenths in range(16031224510, 16031224520)
+            for start, _ in window.ranges(tenths / 10)
+        }
+        assert sorted(starts) == [n / 10 for n in range(16031224501, 16031224520)]

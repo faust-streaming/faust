@@ -1,7 +1,7 @@
 # cython: language_level=3
 # cython: freethreading_compatible=True
 from datetime import timedelta
-from libc.math cimport floor
+from libc.math cimport rint
 from faust.types import WindowT
 
 
@@ -11,6 +11,11 @@ cdef double want_seconds(object o, object default) except *:
     if isinstance(o, timedelta):
         return o.total_seconds()
     return o
+
+
+cdef long long to_usecs(double seconds):
+    # See _to_usecs in faust/windows.py.
+    return <long long>rint(seconds * 1e6)
 
 
 cdef class SlidingWindow:
@@ -61,22 +66,23 @@ cdef class HoppingWindow:
         self.expires = want_seconds(expires, 0.0)
 
     cpdef object ranges(self, double timestamp):
-        start = self._start_initial_range(timestamp)
+        cdef:
+            double start
+        usecs = self._start_initial_range(timestamp)
         r = []
-        for start in range(int(start), int(timestamp) + 1, int(self.step)):
+        for usecs in range(usecs, to_usecs(timestamp) + 1, to_usecs(self.step)):
+            start = usecs / 1e6
             end = start + self.size - 0.1
-            r.append((float(start), end))
+            r.append((start, end))
         return r
 
-    cdef double _start_initial_range(self, double timestamp):
+    cdef long long _start_initial_range(self, double timestamp):
         cdef:
-            int rem
-            double step
-            double closest_step
-        step = self.step
-        rem = <int>floor(timestamp / step)
-        closest_step = <double>rem * step
-        return closest_step - self.size + step
+            long long step
+            long long closest_step
+        step = to_usecs(self.step)
+        closest_step = (to_usecs(timestamp) // step) * step
+        return closest_step - to_usecs(self.size) + step
 
     def stale(self, double timestamp, double latest_timestamp):
         cdef:
@@ -94,17 +100,18 @@ cdef class HoppingWindow:
         end = start + self.size - 0.1
         return (start, end)
 
-    cdef double _current_start(self, double timestamp, double start):
+    cdef double _current_start(self, double timestamp, long long start):
         cdef:
-            double m
-        step = self.step
-        m = floor((timestamp - start) / step)
-        return start + (step * m)
+            long long step
+            long long m
+        step = to_usecs(self.step)
+        m = (to_usecs(timestamp) - start) // step
+        return (start + step * m) / 1e6
 
     cpdef delta(self, double timestamp, object d):
         return self.current(timestamp - want_seconds(d, None))
 
     cpdef object earliest(self, double timestamp):
-        start = self._start_initial_range(timestamp)
+        start = self._start_initial_range(timestamp) / 1e6
         end = start + self.size - 0.1
         return (start, end)

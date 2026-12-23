@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from faust.windows import TumblingWindow
 
 
@@ -26,3 +28,15 @@ class Test_TumblingWindow:
         window = TumblingWindow(size)
 
         assert window.current(timestamp) == window.earliest(timestamp)
+
+    def test_size_with_fraction_of_a_second(self):
+        window = TumblingWindow(timedelta(milliseconds=500))
+        for timestamp, start in [
+            (1603122451.0, 1603122451.0),
+            (1603122451.499, 1603122451.0),
+            (1603122451.5, 1603122451.5),
+            (1603122451.999, 1603122451.5),
+        ]:
+            (range,) = window.ranges(timestamp)
+            assert range[0] == start
+            assert range == window.current(timestamp)

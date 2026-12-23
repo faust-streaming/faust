@@ -2,7 +2,6 @@
 
 import os
 import typing
-from math import floor
 from typing import List, Optional, Type, cast
 
 from mode import Seconds, want_seconds
@@ -17,6 +16,12 @@ __all__ = [
 ]
 
 NO_CYTHON = bool(os.environ.get("NO_CYTHON", False))
+
+
+def _to_usecs(seconds: float) -> int:
+    # Hopping windows are calculated in whole microseconds (the resolution of
+    # timedelta), so the size and step can have fractions of a second.
+    return round(seconds * 1e6)
 
 
 class Window(WindowT):
@@ -42,8 +47,8 @@ class _PyHoppingWindow(Window):
     def ranges(self, timestamp: float) -> List[WindowRange]:
         start = self._start_initial_range(timestamp)
         return [
-            WindowRange_from_start(float(start), self.size)
-            for start in range(int(start), int(timestamp) + 1, int(self.step))
+            WindowRange_from_start(start / 1e6, self.size)
+            for start in range(start, _to_usecs(timestamp) + 1, _to_usecs(self.step))
         ]
 
     def stale(self, timestamp: float, latest_timestamp: float) -> bool:
@@ -55,21 +60,22 @@ class _PyHoppingWindow(Window):
 
     def current(self, timestamp: float) -> WindowRange:
         """Get the latest window range for a given timestamp."""
-        step = self.step
+        step = _to_usecs(self.step)
         start = self._start_initial_range(timestamp)
-        m = floor((timestamp - start) / step)
-        return WindowRange_from_start(start + (step * m), self.size)
+        m = (_to_usecs(timestamp) - start) // step
+        return WindowRange_from_start((start + step * m) / 1e6, self.size)
 
     def delta(self, timestamp: float, d: Seconds) -> WindowRange:
         return self.current(timestamp - want_seconds(d))
 
     def earliest(self, timestamp: float) -> WindowRange:
         start = self._start_initial_range(timestamp)
-        return WindowRange_from_start(float(start), self.size)
+        return WindowRange_from_start(start / 1e6, self.size)
 
-    def _start_initial_range(self, timestamp: float) -> float:
-        closest_step = (timestamp // self.step) * self.step
-        return closest_step - self.size + self.step
+    def _start_initial_range(self, timestamp: float) -> int:
+        step = _to_usecs(self.step)
+        closest_step = (_to_usecs(timestamp) // step) * step
+        return closest_step - _to_usecs(self.size) + step
 
     def _stale_before(self, latest_timestamp: float, expires: float) -> float:
         return self.current(latest_timestamp - expires)[0]
