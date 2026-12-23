@@ -2,7 +2,9 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from faust.streams import current_event as get_current_event
 from faust.tables.objects import ChangeloggedObjectManager
+from faust.tables.sets import OPERATION_ADD, OPERATION_DISCARD, ChangeloggedSetManager
 from faust.types import TP
 from tests.helpers import AsyncMock
 
@@ -23,6 +25,7 @@ def table():
                 on_rebalance=AsyncMock(),
             ),
         ),
+        _to_key=lambda key: key,
     )
 
 
@@ -149,3 +152,80 @@ class Test_ChangeloggedObjectManager:
         event1.value = "foo"
         man.apply_changelog_batch([event1], lambda k: k, lambda v: v)
         assert (3, "foo") in man["k"].changes
+
+
+class PartitionedStorage(dict):
+    """Keeps a copy of the value in the partition of the event, like RocksDB."""
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, (get_current_event().message.partition, set(value)))
+
+    def __getitem__(self, key):
+        return super().__getitem__(key)[1]
+
+    def get(self, key):
+        return self[key] if key in self else None
+
+    def items(self):
+        return [(key, self[key]) for key in self]
+
+    set_persisted_offset = Mock()
+
+
+class Test_recover_sets:
+    @pytest.fixture()
+    def table(self, *, app):
+        return app.SetTable("foo")
+
+    def _start(self, table, storage):
+        man = ChangeloggedSetManager(table)
+        man._storage = storage
+        man.sync_from_storage()
+        return man
+
+    def _apply(self, man, *operations):
+        table = man.table
+        batch = []
+        for operation, key, value in operations:
+            event = Mock(key=[operation, key], value=value)
+            event.message.tp = TP1
+            event.message.partition = TP1.partition
+            event.message.offset = len(batch)
+            batch.append(event)
+        man.apply_changelog_batch(batch, table._to_key, table._to_value)
+        assert get_current_event() is None
+
+    def test_recovered_sets_are_stored(self, *, table):
+        storage = PartitionedStorage()
+        self._apply(
+            self._start(table, storage),
+            (OPERATION_ADD, "a", 1),
+            (OPERATION_ADD, "a", 2),
+            (OPERATION_ADD, "b", 3),
+        )
+        assert dict.items(storage) == {"a": (3, {1, 2}), "b": (3, {3})}.items()
+
+        man = self._start(table, storage)
+        assert man["a"].data == {1, 2}
+        assert man["b"].data == {3}
+
+    def test_continues_from_stored_set(self, *, table):
+        storage = PartitionedStorage()
+        self._apply(
+            self._start(table, storage),
+            (OPERATION_ADD, "a", 1),
+            (OPERATION_ADD, "a", 2),
+        )
+        man = ChangeloggedSetManager(table)
+        man._storage = storage
+        self._apply(man, (OPERATION_ADD, "a", 3), (OPERATION_DISCARD, "a", 1))
+        assert man["a"].data == {2, 3}
+        man.sync_from_storage()
+        assert man["a"].data == {2, 3}
+
+    def test_sync_from_storage__windowed_key(self, *, table):
+        man = ChangeloggedSetManager(table)
+        # tuples are serialized to lists
+        man._storage = Mock(items=lambda: [(["a", [0.0, 9.9]], [1, 2])])
+        man.sync_from_storage()
+        assert man["a", (0.0, 9.9)].data == {1, 2}
