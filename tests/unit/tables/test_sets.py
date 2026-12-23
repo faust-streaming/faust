@@ -163,8 +163,60 @@ class Test_ChangeloggedSet:
             cset.apply_changelog_event(0xFFFF, {1, 2, 3})
 
 
-def test_ChangeloggedSetManager():
-    assert ChangeloggedSetManager.ValueType is ChangeloggedSet
+class CopyingStorage(dict):
+    """Keeps a copy of the value, like stores that serialize it (RocksDB)."""
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, set(value))
+
+
+class Test_ChangeloggedSetManager:
+    @pytest.fixture()
+    def man(self, *, table):
+        man = ChangeloggedSetManager(table)
+        man._storage = CopyingStorage()
+        return man
+
+    def test_ValueType(self):
+        assert ChangeloggedSetManager.ValueType is ChangeloggedSet
+
+    @pytest.mark.parametrize(
+        "operation,expected",
+        [
+            (lambda s: s.add(4), {1, 2, 3, 4}),
+            (lambda s: s.discard(1), {2, 3}),
+            (lambda s: s.clear(), set()),
+            (lambda s: s.update({3, 4}), {1, 2, 3, 4}),
+            (lambda s: s.difference_update({1, 4}), {2, 3}),
+            (lambda s: s.intersection_update({1, 4}), {1}),
+            (lambda s: s.symmetric_difference_update({3, 4}), {1, 2, 4}),
+            (lambda s: s.__ior__({3, 4}), {1, 2, 3, 4}),
+            (lambda s: s.__isub__({1, 4}), {2, 3}),
+            (lambda s: s.__iand__({1, 4}), {1}),
+            (lambda s: s.__ixor__({3, 4}), {1, 2, 4}),
+        ],
+    )
+    def test_stores_updated_set(self, operation, expected, *, man, table):
+        cset = man["key"]
+        cset.data.update({1, 2, 3})
+        operation(cset)
+        table._send_changelog.assert_called_once()
+        assert cset.data == expected
+        assert man.storage["key"] == expected
+
+    def test_pop__stores_updated_set(self, *, man):
+        cset = man["key"]
+        cset.data.update({1, 2, 3})
+        cset.pop()
+        assert len(cset.data) == 2
+        assert man.storage["key"] == cset.data
+
+    def test_set_is_unchanged_if_event_cannot_be_sent(self, *, man, table):
+        table._send_changelog.side_effect = RuntimeError()
+        with pytest.raises(RuntimeError):
+            man["key"].add(1)
+        assert not man["key"].data
+        assert not man.storage
 
 
 class Test_SetTableManager:
