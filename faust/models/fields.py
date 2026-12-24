@@ -2,7 +2,7 @@ import inspect
 import os
 import sys
 from datetime import datetime
-from decimal import Decimal, DecimalTuple
+from decimal import Decimal
 from functools import lru_cache
 from operator import attrgetter
 from typing import (
@@ -450,27 +450,21 @@ class DecimalField(NumberField[Decimal]):
         if not value.is_finite():  # check for Inf/NaN/sNaN/qNaN
             yield self.validation_error(f"Illegal value in decimal: {value!r}")
 
-        decimal_tuple: Optional[DecimalTuple] = None
+        exponent = value.as_tuple().exponent
+        if isinstance(exponent, str):
+            return  # Inf/NaN have no digits to count.
 
         mdp = self.max_decimal_places
         if mdp:
-            decimal_tuple = value.as_tuple()
-            # XXX Known bug: execution does not stop after the non-finite check
-            # above, so an Inf/NaN Decimal reaches here with a *str* exponent
-            # ('n'/'N'/'F') and abs() raises TypeError instead of yielding a
-            # ValidationError.  cast() only silences mypy; it does not fix this.
-            if abs(cast(int, decimal_tuple.exponent)) > mdp:
+            # The exponent is only negative when there are decimal places.
+            if -exponent > mdp:
                 yield self.validation_error(
                     f"{self.field} must have less than {mdp} decimal places."
                 )
         max_digits = self.max_digits
         if max_digits:
-            if decimal_tuple is None:
-                decimal_tuple = value.as_tuple()
-            # XXX Same known bug as above: for a non-finite Decimal the exponent
-            # is a str, so this slice raises TypeError rather than reporting a
-            # validation error.  cast() only silences mypy; it does not fix this.
-            digits = len(decimal_tuple.digits[: cast(int, decimal_tuple.exponent)])
+            # Number of digits before the decimal point.
+            digits = value.adjusted() + 1 if value else 1
             if digits > max_digits:
                 yield self.validation_error(
                     f"{self.field} must have less than {max_digits} digits."

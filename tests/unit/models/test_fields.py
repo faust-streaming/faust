@@ -127,10 +127,18 @@ class Test_DecimalField:
             Decimal("sNaN"),
         ],
     )
-    def test_infinite(self, value):
-        f = DecimalField(coerce=True, field="foo")
-        with pytest.raises(ValidationError):
-            raise next(f.validate(value))
+    @pytest.mark.parametrize(
+        "limits",
+        [
+            {},
+            {"max_decimal_places": 2},
+            {"max_digits": 4},
+        ],
+    )
+    def test_infinite(self, value, limits):
+        f = DecimalField(coerce=True, field="foo", **limits)
+        (error,) = f.validate(value)
+        assert isinstance(error, ValidationError)
 
     @pytest.mark.parametrize(
         "value,places,digits",
@@ -175,12 +183,31 @@ class Test_DecimalField:
             Decimal(12345.12412421421),
             Decimal(123456.12345),
             Decimal(123456788.12345),
+            Decimal(12345),
+            Decimal("-12345"),
+            Decimal("1E+4"),
         ],
     )
     def test_max_digits__bad(self, value):
         f = DecimalField(max_digits=4, coerce=True, field="foo")
         with pytest.raises(ValidationError):
             raise next(f.validate(value))
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            Decimal(0),
+            Decimal("0E+10"),
+            Decimal("0.00"),
+            Decimal("0.01"),
+            Decimal(1234),
+            Decimal("-1234.56"),
+            Decimal("1E+3"),
+        ],
+    )
+    def test_limits__good(self, value):
+        f = DecimalField(max_digits=4, max_decimal_places=2, coerce=True, field="foo")
+        assert not list(f.validate(value))
 
 
 class Test_BytesField:
