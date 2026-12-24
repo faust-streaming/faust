@@ -445,18 +445,23 @@ class Collection(Service, CollectionT):
             await maybe_async(self._on_window_close(key, value))
 
     def _should_expire_keys(self) -> bool:
+        # The Cython windows use ``expires=0.0`` instead of None if it's not set.
         window = self.window
-        return not (window is None or window.expires is None)
+        return window is not None and bool(window.expires)
 
     def _maybe_set_key_ttl(self, key: Any, partition: int) -> None:
-        if not self._should_expire_keys():
+        window = self.window
+        if window is None or window.expires is None:
             return
         _, window_range = key
         _, range_end = window_range
-        heappush(self._partition_timestamps[partition], range_end)
+        # Used by ``_relative_now``, so also needed if the keys don't expire.
         self._partition_latest_timestamp[partition] = max(
             self._partition_latest_timestamp[partition], range_end
         )
+        if not self._should_expire_keys():
+            return
+        heappush(self._partition_timestamps[partition], range_end)
         self._partition_timestamp_keys[(partition, range_end)].add(key)
 
     def _maybe_del_key_ttl(self, key: Any, partition: int) -> None:

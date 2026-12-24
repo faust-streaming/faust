@@ -548,6 +548,12 @@ class Test_Collection:
         table.window.expires = 3600
         assert table._should_expire_keys()
 
+    @pytest.mark.parametrize("expires", [None, 0.0])
+    def test_should_expire_keys__no_expires(self, expires, *, table):
+        table.window = Mock(name="window", autospec=Window)
+        table.window.expires = expires
+        assert not table._should_expire_keys()
+
     def test_join(self, *, table):
         table._join = Mock(name="join")
         ret = table.join(User.id, User.name)
@@ -631,6 +637,19 @@ class Test_Collection:
 
         table._should_expire_keys = Mock(return_value=True)
         table._maybe_set_key_ttl(("k", (100, 110)), 0)
+
+    def test__maybe_set_key_ttl__no_expires(self, *, table):
+        table.window = Mock(name="window", autospec=Window)
+        table.window.expires = 0.0  # as in the Cython windows
+        for start in (100, 110, 110):
+            table._maybe_set_key_ttl(("k", (start, start + 9.9)), 0)
+
+        assert not table._partition_timestamps
+        assert not table._partition_timestamp_keys
+
+        event = Mock(name="event", autospec=Event)
+        event.message.partition = 0
+        assert table._relative_now(event) == 119.9
 
     def test__maybe_del_key_ttl(self, *, table):
         table._partition_timestamp_keys[(0, 110)] = None
