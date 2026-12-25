@@ -50,6 +50,7 @@ opentelemetry-sdk>=1.20.0
 # pulls in pydantic-core, which has no wheel for every leg.
 uvicorn>=0.27.0
 -r extras/redis.txt
+-r extras/sentry.txt
 -r extras/statsd.txt
 -r extras/yaml.txt
 -r extras/prometheus.txt
