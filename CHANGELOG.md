@@ -77,11 +77,32 @@ resumes the Keep a Changelog format.
   child from `parent.tracer` breaks on any that carries none — as the no-op
   stand-in's did before the fix above (#786). Tracing is instrumentation, so it
   now runs the wrapped function untraced rather than failing its caller.
+- `faust.contrib.sentry` works on Python 3.10 and later, and passes options such
+  as `environment` and `release` on to Sentry. It was built on the abandoned
+  `raven` and `raven-aiohttp` packages, and gave those options to `raven` only
+  (#487).
 
 ### Changed
 - The `examples/fastapi/` directory is now `examples/fastapi_project/`. The old
   name shadowed the real `fastapi` package when running the sibling
   `examples/fastapi_example.py`, so neither example could be run as documented.
+- `faust.contrib.sentry` now uses only `sentry-sdk`, and `faust[sentry]` requires
+  `sentry_sdk>=2.0.0` and no longer installs `raven` (#487):
+  - Extra keyword arguments to `setup()` and `handler_from_dsn()` go to
+    `sentry_sdk.init()`, which raises `TypeError` for options it does not know.
+    That includes options only `raven` had, such as `tags`.
+  - `handler_from_dsn()` now initializes the global `sentry_sdk` client instead
+    of creating a client of its own.
+  - Log records are reported only by the handler in `app.conf.loghandlers`. The
+    SDK's own log capturing is turned off, so an error is not reported twice;
+    on `sentry_sdk` 2.x this also turns off log breadcrumbs. Only a Faust worker
+    installs that handler: an app embedded in another program has to add the
+    handler from `handler_from_dsn()` to a logger itself.
+
+### Deprecated
+- The `workers`, `max_queue_size`, `qsize` and `include_paths` arguments of
+  `faust.contrib.sentry` only applied to `raven`. They are now ignored, with a
+  `DeprecationWarning` (#487).
 
 ## [v0.12.1](https://github.com/faust-streaming/faust/releases/tag/v0.12.1) - 2026-07-19
 
