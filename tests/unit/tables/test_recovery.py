@@ -300,10 +300,97 @@ class TestRecovery:
         consumer.seek_wait.assert_called_once_with(
             {
                 TP1: 0,
-                TP2: 1001,
-                TP3: 2002,
+                TP2: 1002,
+                TP3: 2003,
             }
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("start", [0, 42])
+    async def test_empty_changelog(self, *, recovery, start):
+        consumer = Mock(
+            earliest_offsets=AsyncMock(return_value={TP1: start}),
+            highwaters=AsyncMock(return_value={TP1: start}),
+            seek_wait=AsyncMock(),
+        )
+        recovery.active_offsets[TP1] = None
+        await recovery._build_offsets(
+            consumer, {TP1}, recovery.active_offsets, "active"
+        )
+        await recovery._build_highwaters(
+            consumer, {TP1}, recovery.active_highwaters, "active"
+        )
+        await recovery._seek_offsets(consumer, {TP1}, recovery.active_offsets, "active")
+
+        consumer.seek_wait.assert_called_once_with({TP1: start})
+        assert not recovery.need_recovery()
+
+    def test_empty_standby(self, *, recovery, tables):
+        recovery.standby_offsets.update({TP1: -1, TP2: 41})
+        recovery.standby_highwaters.update({TP1: -1, TP2: 41})
+        recovery.standbys_pending = True
+        recovery._maybe_signal_standbys_ready()
+        recovery._maybe_signal_standbys_ready()
+        tables.on_standbys_ready.assert_called_once_with()
+
+    def test_standby_waits_for_offset_zero(self, *, recovery, tables):
+        recovery.standby_offsets.update({TP1: -1, TP2: 50})
+        recovery.standby_highwaters.update({TP1: 0, TP2: 49})
+        recovery.standbys_pending = True
+        assert recovery.standby_remaining_total() == 1
+        recovery._maybe_signal_standbys_ready()
+        tables.on_standbys_ready.assert_not_called()
+        recovery.standby_offsets[TP1] = 0
+        recovery._maybe_signal_standbys_ready()
+        tables.on_standbys_ready.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("position", [None, 10, 11])
+    async def test_standby_marker_position(self, *, recovery, tables, position):
+        recovery.standby_offsets.update({TP1: 9, TP2: 4})
+        recovery.standby_highwaters.update({TP1: 10, TP2: 4})
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = True
+        recovery.app.consumer.position = AsyncMock(return_value=position)
+
+        await recovery._check_standby_positions()
+
+        recovery.app.consumer.position.assert_called_once_with(TP1)
+        assert recovery.standby_offsets[TP1] == 9
+        if position == 11:
+            tables.on_standbys_ready.assert_called_once_with()
+            assert not recovery.standbys_pending
+        else:
+            tables.on_standbys_ready.assert_not_called()
+            assert recovery.standbys_pending
+
+    @pytest.mark.asyncio
+    async def test_standby_marker_waits_for_queue(self, *, recovery, tables):
+        recovery.standby_offsets[TP1] = 9
+        recovery.standby_highwaters[TP1] = 10
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = False
+        recovery.app.consumer.position = AsyncMock(return_value=11)
+
+        await recovery._check_standby_positions()
+        tables.on_standbys_ready.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_standby_marker_during_rebalance(self, *, recovery, tables):
+        app = Mock(consumer_generation_id=1)
+        recovery.app = app
+        recovery.standby_offsets[TP1] = 9
+        recovery.standby_highwaters[TP1] = 10
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = True
+
+        async def position(tp):
+            app.consumer_generation_id = 2
+            return 11
+
+        app.consumer.position = position
+        await recovery._check_standby_positions()
+        tables.on_standbys_ready.assert_not_called()
 
     def test_flush_buffers(self, *, recovery):
         recovery.buffers.update(
