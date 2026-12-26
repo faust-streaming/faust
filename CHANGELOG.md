@@ -77,6 +77,8 @@ resumes the Keep a Changelog format.
   child from `parent.tracer` breaks on any that carries none — as the no-op
   stand-in's did before the fix above (#786). Tracing is instrumentation, so it
   now runs the wrapped function untraced rather than failing its caller.
+- `app.topic(maxsize=...)` was accepted but ignored, so the topic always used
+  the `stream_buffer_maxsize` setting.
 
 ### Changed
 - The `examples/fastapi/` directory is now `examples/fastapi_project/`. The old
