@@ -5,12 +5,15 @@ This is also used to store data structures such as sets/lists.
 """
 
 import abc
+import weakref
+from contextlib import contextmanager
 from typing import (
     Any,
     Callable,
     ClassVar,
     Dict,
     Iterable,
+    Iterator,
     MutableMapping,
     Optional,
     Set,
@@ -21,12 +24,22 @@ from typing import (
 from mode import Service
 
 from faust.stores.base import Store
-from faust.streams import current_event
+from faust.streams import _current_event, current_event
 from faust.types import TP, EventT
 from faust.types.stores import StoreT
 from faust.types.tables import CollectionT
 
 from .table import Table
+
+
+@contextmanager
+def _using_event(event: EventT) -> Iterator[None]:
+    # Stores such as RocksDB take the partition from the current event.
+    token = _current_event.set(weakref.ref(event))
+    try:
+        yield
+    finally:
+        _current_event.reset(token)
 
 
 class ChangeloggedObject:
@@ -140,8 +153,9 @@ class ChangeloggedObjectManager(Store):
 
     def sync_from_storage(self) -> None:
         """Sync set contents from storage."""
+        to_key = self.table._to_key
         for key, value in self.storage.items():
-            self[key].sync_from_storage(value)
+            self[to_key(key)].sync_from_storage(value)
 
     def reset_state(self) -> None:
         """Reset table local state."""
@@ -163,8 +177,9 @@ class ChangeloggedObjectManager(Store):
         to_key: Callable[[Any], Any],
         to_value: Callable[[Any], Any],
     ) -> None:
-        """Apply batch of changelog events to local state."""
+        """Apply batch of changelog events to local state and storage."""
         tp_offsets: Dict[TP, int] = {}
+        changed: Dict[Any, EventT] = {}
         for event in batch:
             tp, offset = event.message.tp, event.message.offset
             tp_offsets[tp] = (
@@ -177,7 +192,19 @@ class ChangeloggedObjectManager(Store):
             operation, key = event.key
             key = to_key(key)
             value: Any = to_value(event.value)
+            if key not in changed:
+                # After a restart only the storage has the earlier contents.
+                with _using_event(event):
+                    stored = self.storage.get(key)
+                if stored is not None:
+                    self[key].sync_from_storage(stored)
+            changed[key] = event
             self[key].apply_changelog_event(operation, value)
+
+        # These events are not read again once the offset is persisted.
+        for key, event in changed.items():
+            with _using_event(event):
+                self.storage[key] = self[key].as_stored_value()
 
         for tp, offset in tp_offsets.items():
             self.set_persisted_offset(tp, offset)
