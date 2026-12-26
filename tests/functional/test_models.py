@@ -1,7 +1,7 @@
 import abc
 from datetime import datetime
 from decimal import Decimal
-from typing import ClassVar, Dict, List, Mapping, Optional, Set, Tuple
+from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 import pytest
 from dateutil.parser import parse as parse_date
@@ -757,6 +757,32 @@ def test_fields_with_concrete_polymorphic_type__frozenset():
     class X(Record, isodates=True):
         foo: int
         details: frozenset
+
+
+@pytest.mark.parametrize(
+    "typ,value",
+    [
+        (Set[str], {"a", "b"}),
+        (set, {"a", "b"}),
+        (FrozenSet[str], frozenset({"a", "b"})),
+        (Tuple[str, ...], ("a", "b")),
+        (Tuple[str, int], ("a", 1)),
+        (tuple, ("a", 1)),
+        (Optional[Set[int]], {1, 2}),
+        (Optional[Set[int]], None),
+        (Dict[str, Set[int]], {"a": {1, 2}}),
+        (List[Tuple[int, int]], [(1, 2), (3, 4)]),
+    ],
+)
+def test_collections_of_builtin_types_survive_json(typ, value):
+    class X(Record):
+        details: typ
+
+    x = X(value)
+    assert x.details == value
+    details = X.loads(x.dumps()).details
+    assert details == value
+    assert type(details) is type(value)
 
 
 def test_supports_post_init():
