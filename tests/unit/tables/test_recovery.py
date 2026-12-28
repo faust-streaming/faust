@@ -1,3 +1,4 @@
+import asyncio
 from collections import Counter
 from unittest.mock import MagicMock, Mock
 
@@ -184,6 +185,95 @@ class TestRecovery:
 
         tables.values.return_value = []
         await recovery.on_recovery_completed()
+
+    @pytest.fixture()
+    def stalled_consumer(self, *, app, recovery):
+        app.conf.consumer_auto_offset_reset = "latest"
+        app.consumer = Mock(
+            earliest_offsets=AsyncMock(return_value={TP1: 6, TP2: 0}),
+            position=AsyncMock(return_value=10),
+            seek_wait=AsyncMock(),
+        )
+        recovery._generation_id = app.consumer_generation_id
+        recovery._set_recovery_started()
+        recovery.active_offsets.update({TP1: 2, TP2: 7})
+        recovery.active_highwaters.update({TP1: 9, TP2: 7})
+        return app.consumer
+
+    @pytest.mark.asyncio
+    async def test_retention_replays_suffix(self, *, recovery, stalled_consumer):
+        recovery.active_highwaters[TP2] = 8
+        assert await recovery._restore_retained_offsets()
+        stalled_consumer.seek_wait.assert_called_once_with({TP1: 6})
+        assert recovery.active_offsets == {TP1: 5, TP2: 7}
+        assert recovery.active_remaining_total() == 5
+        assert not await recovery._restore_retained_offsets()
+        assert stalled_consumer.seek_wait.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_retention_empty(self, *, recovery, stalled_consumer):
+        stalled_consumer.earliest_offsets.return_value = {TP1: 10}
+        assert await recovery._restore_retained_offsets()
+        stalled_consumer.seek_wait.assert_called_once_with({TP1: 10})
+        assert not recovery.need_recovery()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("start,position", [(3, 10), (6, 8), (6, None)])
+    async def test_retention_no_reset(
+        self, *, recovery, stalled_consumer, start, position
+    ):
+        stalled_consumer.earliest_offsets.return_value = {TP1: start}
+        stalled_consumer.position.return_value = position
+        assert not await recovery._restore_retained_offsets()
+        stalled_consumer.seek_wait.assert_not_called()
+        assert recovery.active_offsets[TP1] == 2
+
+    @pytest.mark.asyncio
+    async def test_retention_earliest(self, *, app, recovery, stalled_consumer):
+        app.conf.consumer_auto_offset_reset = "earliest"
+        assert not await recovery._restore_retained_offsets()
+        stalled_consumer.earliest_offsets.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_retention_rebalance(self, *, recovery, stalled_consumer):
+        async def rebalance(tp):
+            recovery._generation_id += 1
+            return 10
+
+        stalled_consumer.position.side_effect = rebalance
+        await recovery._restore_retained_offsets()
+        stalled_consumer.seek_wait.assert_not_called()
+        assert recovery.active_offsets[TP1] == 2
+
+    @pytest.mark.asyncio
+    async def test_retention_failed_seek(self, *, recovery, stalled_consumer):
+        stalled_consumer.seek_wait.side_effect = RuntimeError("seek failed")
+        with pytest.raises(RuntimeError, match="seek failed"):
+            await recovery._restore_retained_offsets()
+        assert recovery.active_offsets[TP1] == 2
+
+    @pytest.mark.asyncio
+    async def test_retention_idle_queue(self, *, recovery, stalled_consumer, tables):
+        table = Mock(recovery_buffer_size=10, on_changelog_event=AsyncMock())
+        recovery.active_tps.add(TP1)
+        recovery.tp_to_table[TP1] = table
+        events = [Mock(message=Mock(tp=TP1, offset=i)) for i in range(6, 10)]
+        tables.changelog_queue.get = AsyncMock(
+            side_effect=[
+                asyncio.TimeoutError,
+                asyncio.TimeoutError,
+                *events,
+                asyncio.CancelledError,
+            ]
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await Recovery._slurp_changelogs.fun(recovery)
+
+        stalled_consumer.seek_wait.assert_called_once_with({TP1: 6})
+        calls = table.on_changelog_event.await_args_list
+        assert [call.args[0] for call in calls] == events
+        table.apply_changelog_batch.assert_called_once()
+        assert not recovery.in_recovery
 
     @pytest.mark.asyncio
     async def test__build_highwaters(self, *, recovery):
