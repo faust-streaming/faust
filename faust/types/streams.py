@@ -172,6 +172,9 @@ class StreamT(AsyncIterable[T_co], JoinableT, ServiceT):
     def echo(self, *channels: Union[str, ChannelT]) -> "StreamT": ...
 
     @abc.abstractmethod
+    def filter(self, fun: Processor[T]) -> "StreamT": ...
+
+    @abc.abstractmethod
     def group_by(
         self,
         key: GroupByKeyArg,

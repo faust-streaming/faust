@@ -48,6 +48,8 @@ resumes the Keep a Changelog format.
 - Model fields typed as a set, frozenset or tuple of built-in types, such as
   `Set[str]` or `Tuple[int, int]`, came back as a list after being loaded from
   JSON (#182).
+- `StreamT` now declares `filter()`, so type checkers accept
+  `app.stream(topic).filter(...)` (#626).
 - Support aiokafka 0.15.0, which removed the internal
   `aiokafka.util.parse_kafka_version` helper used to determine Kafka header
   support.
