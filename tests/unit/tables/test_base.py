@@ -105,6 +105,8 @@ class Test_Collection:
             "recovery_buffer_size": table.recovery_buffer_size,
             "standby_buffer_size": table.standby_buffer_size,
             "use_partitioner": table.use_partitioner,
+            "is_global": table.is_global,
+            "synchronize_all_active_partitions": False,
         }
 
     def test_persisted_offset(self, *, table):

@@ -83,6 +83,23 @@ class Test_Table:
         self.assert_wrapper(with_wrapper, table)
         self.assert_current(with_wrapper, patch_current)
 
+    def test_tumbling_key_index_inherits_store_options(self, *, app):
+        options = {"namespace": "transactions", "ttl": 3600}
+        table = app.Table("totals", options=options)
+
+        index = table.tumbling(60, key_index=True).key_index_table
+
+        assert index.name == "totals-key_index"
+        assert index.options == options
+
+    @pytest.mark.parametrize("synchronize", [False, True])
+    def test_global_key_index_inherits_assignment(self, *, app, synchronize):
+        table = app.GlobalTable("totals", synchronize_all_active_partitions=synchronize)
+        index = table.tumbling(60, key_index=True).key_index_table
+
+        assert index.is_global
+        assert index.synchronize_all_active_partitions is synchronize
+
     def assert_wrapper(self, wrapper, table, window=None):
         assert wrapper.table is table
         t = wrapper.table

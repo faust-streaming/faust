@@ -249,6 +249,8 @@ class Collection(Service, CollectionT):
             "standby_buffer_size": self.standby_buffer_size,
             "extra_topic_configs": self.extra_topic_configs,
             "use_partitioner": self.use_partitioner,
+            "is_global": self.is_global,
+            "synchronize_all_active_partitions": self.synchronize_all_active_partitions,
         }
 
     def persisted_offset(self, tp: TP) -> Optional[int]:
@@ -492,6 +494,8 @@ class Collection(Service, CollectionT):
 
     def clone(self, **kwargs: Any) -> Any:
         """Clone table instance."""
+        # Keep store credentials out of info() while inheriting store options.
+        kwargs.setdefault("options", self.options)
         return self.__class__(**{**self.info(), **kwargs})
 
     def combine(self, *nodes: JoinableT, **kwargs: Any) -> StreamT:
