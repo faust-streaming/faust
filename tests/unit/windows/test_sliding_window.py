@@ -1,3 +1,5 @@
+import pytest
+
 from faust.windows import SlidingWindow
 
 
@@ -32,10 +34,10 @@ class Test_SlidingWindow:
 
         assert current_range == ranges[-1]
 
-    def test_earliest_range_is_first_range(self):
+    @pytest.mark.parametrize("timestamp", [3223, 1_700_000_061.125])
+    def test_earliest_range_is_first_range(self, timestamp):
         size = 100
         step = 15
-        timestamp = 3223
 
         window = SlidingWindow(size, step, 30)
         ranges = window.ranges(timestamp)

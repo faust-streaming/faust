@@ -42,7 +42,7 @@ cdef class SlidingWindow:
     def delta(self, double timestamp, object d):
         return self.current(timestamp - want_seconds(d, 0.0))
 
-    def earliest(self, float timestamp):
+    def earliest(self, double timestamp):
         return self.current(timestamp)
 
 
