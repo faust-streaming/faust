@@ -142,6 +142,9 @@ GENERIC_TYPES = frozenset(
     }
 )
 
+#: Generic types that JSON can only represent as a list.
+NON_JSON_TYPES = frozenset({NodeType.TUPLE, NodeType.SET})
+
 #: Set of types that don't have a field descriptor class.
 NONFIELD_TYPES = frozenset(
     {
@@ -475,6 +478,11 @@ class SetNode(Node):
     use_origin = True
 
     def build(self, var: Variable, *args: Type) -> str:
+        if getattr(self.expr, "__origin__", self.expr) is frozenset:
+            return f"frozenset({self._build_set(var, *args)})"
+        return self._build_set(var, *args)
+
+    def _build_set(self, var: Variable, *args: Type) -> str:
         if not args:
             return f"set({var})"
         return self._build_set_expression(var, *args)
@@ -737,6 +745,10 @@ class TypeExpression(RootNode):
     @property
     def has_generic_types(self) -> bool:
         return bool(self.type_stats.keys() & GENERIC_TYPES)
+
+    @property
+    def has_non_json_types(self) -> bool:
+        return bool(self.type_stats.keys() & NON_JSON_TYPES)
 
     @property
     def has_nonfield_types(self) -> bool:
