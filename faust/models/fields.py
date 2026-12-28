@@ -249,8 +249,11 @@ class FieldDescriptor(  # type: ignore[misc,valid-type]
         expr = self._expr
         comprehension = expr.as_function(stacklevel=2)
         if (
-            expr.has_generic_types and expr.has_custom_types
-        ) or expr.has_nonfield_types:
+            (expr.has_generic_types and expr.has_custom_types)
+            or expr.has_nonfield_types
+            # JSON has no set or tuple, so these are loaded as lists.
+            or expr.has_non_json_types
+        ):
             return cast(Callable, comprehension)
         return None
 
