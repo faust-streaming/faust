@@ -22,6 +22,7 @@ from mode.utils.objects import cached_property
 from yarl import URL
 
 from faust.models import Record, maybe_model
+from faust.streams import current_event
 from faust.types import AgentT, AppT, EventT, StreamT, TopicT
 from faust.types.stores import StoreT
 from faust.types.tables import KT, VT, GlobalTableT
@@ -89,6 +90,16 @@ class ChangeloggedSet(ChangeloggedObject, ManagedUserSet[VT]):
             self.key, OPERATION_UPDATE, [set(), set(self.data)]
         )
 
+    def symmetric_difference_update(self, other: Iterable[VT]) -> None:
+        # ``on_change`` already updates the set, and unlike the other
+        # operations this one cannot be applied twice.
+        other = set(other)
+        self.on_change(added=other - self.data, removed=self.data & other)
+
+    def __ixor__(self, other: Iterable[VT]) -> "ChangeloggedSet[VT]":  # type: ignore
+        self.symmetric_difference_update(other)
+        return self
+
     def sync_from_storage(self, value: Any) -> None:
         self.data = set(value)
 
@@ -122,6 +133,14 @@ class ChangeloggedSetManager(ChangeloggedObjectManager):
     url = cast(URL, None)  # fix deep going test case error.
 
     ValueType = ChangeloggedSet
+
+    def send_changelog_event(self, key: Any, operation: int, value: Any) -> None:
+        """Send changelog event and store the updated set."""
+        self.table._send_changelog(current_event(), (operation, key), value)
+        # This is called before the set changes, so apply the operation first:
+        # stores that serialize the value would keep the previous contents.
+        self[key].apply_changelog_event(operation, value)
+        self.storage[key] = self[key].as_stored_value()
 
 
 class SetAction(Enum):
