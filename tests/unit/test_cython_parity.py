@@ -104,6 +104,18 @@ def test_hopping_window_ranges_matches(timestamp) -> None:
 
 
 @requires_cython
+@pytest.mark.parametrize("size,step", [(0.5, 0.5), (1, 0.1), (5, 2.5), (2.5, 1)])
+@pytest.mark.parametrize("timestamp", [*TIMESTAMPS, 1603122451.544])
+def test_hopping_window_fractional_matches(size, step, timestamp) -> None:
+    a = HoppingWindow(size=size, step=step, expires=60)
+    b = _PyHoppingWindow(size=size, step=step, expires=60)
+    # The windows are part of the table keys, so they must be identical.
+    assert a.ranges(timestamp) == b.ranges(timestamp)
+    assert a.current(timestamp) == b.current(timestamp)
+    assert a.earliest(timestamp) == b.earliest(timestamp)
+
+
+@requires_cython
 @pytest.mark.parametrize("timestamp", TIMESTAMPS)
 def test_hopping_window_stale_matches(timestamp) -> None:
     a = HoppingWindow(size=10, step=5, expires=60)
