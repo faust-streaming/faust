@@ -873,6 +873,7 @@ class App(AppT, Service):
                 acks=acks,
                 internal=internal,
                 config=config,
+                maxsize=maxsize,
                 allow_empty=allow_empty,
                 has_prefix=has_prefix,
                 loop=loop,

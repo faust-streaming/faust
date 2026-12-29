@@ -631,6 +631,17 @@ class Test_App:
         assert app.channel(value_type="x").value_type == "x"
         assert app.channel(maxsize=303).maxsize == 303
 
+    def test_topic__maxsize(self, *, app):
+        topic = app.topic("foo", maxsize=303)
+        assert topic.maxsize == 303
+        assert topic.clone(is_iterator=True).queue.maxsize == 303
+
+    def test_topic__maxsize_default(self, *, app):
+        topic = app.topic("foo")
+        assert topic.maxsize is None
+        queue = topic.clone(is_iterator=True).queue
+        assert queue.maxsize == app.conf.stream_buffer_maxsize
+
     def test_agent(self, *, app):
         with patch("faust.app.base.venusian") as venusian:
 
