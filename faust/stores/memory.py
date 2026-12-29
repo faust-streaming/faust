@@ -31,17 +31,15 @@ class Store(base.Store, base.StoreT[KT, VT]):
         to_delete: Set[Any] = set()
         delete_key = self.data.pop
         self.data.update(
-            self._create_batch_iterator(to_delete.add, to_key, to_value, batch)
+            self._create_batch_iterator(to_delete, to_key, to_value, batch)
         )
         for key in to_delete:
-            # If the key was assigned a value again, it will not be deleted.
-            if not self.data[key]:
-                delete_key(key, None)
-                self._key_partition.pop(key, None)
+            delete_key(key, None)
+            self._key_partition.pop(key, None)
 
     def _create_batch_iterator(
         self,
-        mark_as_delete: Callable[[Any], None],
+        to_delete: Set[Any],
         to_key: Callable[[Any], Any],
         to_value: Callable[[Any], Any],
         batch: Iterable[EventT],
@@ -50,7 +48,10 @@ class Store(base.Store, base.StoreT[KT, VT]):
             key = to_key(event.key)
             # to delete keys in the table we set the raw value to None
             if event.message.value is None:
-                mark_as_delete(key)
+                to_delete.add(key)
+            else:
+                # If the key was assigned a value again, it will not be deleted.
+                to_delete.discard(key)
             self._key_partition[key] = event.message.partition
             yield key, to_value(event.value)
 
