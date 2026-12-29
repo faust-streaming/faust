@@ -34,14 +34,17 @@ class Test_Store:
 
         assert to_key() not in store.data
 
-    def test_apply_changelog_batch__deletes_key_and_reassign_it(self, *, store):
+    @pytest.mark.parametrize("last_value", ["v2", 0, ""])
+    def test_apply_changelog_batch__deletes_key_and_reassign_it(
+        self, last_value, *, store
+    ):
         self.test_apply_changelog_batch__deletes_key_for_None_value(store=store)
 
-        events = [self.mock_event(value=value) for value in ("v1", None, "v2")]
-        to_key, to_value = self.mock_to_key_value(events[0])
+        events = [self.mock_event(value=value) for value in ("v1", None, last_value)]
+        to_key, to_value = self.mock_to_key_value_multi(events)
 
         store.apply_changelog_batch(events, to_key=to_key, to_value=to_value)
-        assert to_key() in store.data
+        assert store.data == {b"key": last_value}
 
     def test_apply_changelog_batch__different_partitions(self, *, store):
         events = [
