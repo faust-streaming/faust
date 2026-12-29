@@ -17,6 +17,22 @@ def test_timezone_no_sep():
     assert str(dt.tzinfo) == "UTC-05:00"
 
 
+@pytest.mark.parametrize(
+    "fraction,microsecond",
+    [
+        (".5", 500000),
+        (".123", 123000),
+        (".000123", 123),
+        (".123456", 123456),
+        (".123456789", 123456),
+        ("", 0),
+    ],
+)
+def test_fraction_of_second(fraction, microsecond):
+    dt = parse(f"2018-12-04T19:36:08{fraction}Z")
+    assert dt == datetime(2018, 12, 4, 19, 36, 8, microsecond, timezone.utc)
+
+
 def test_parse_error():
     with pytest.raises(ValueError):
         parse("foo")

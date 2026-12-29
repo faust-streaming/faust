@@ -68,7 +68,8 @@ def parse(datetime_string: str) -> datetime:
         int(groups["hour"] or 0),
         int(groups["minute"] or 0),
         int(groups["second"] or 0),
-        int(groups["microsecond"] or 0),
+        # the fraction can have any number of digits: ".5" is 500000 microseconds
+        int((groups["microsecond"] or "")[:6].ljust(6, "0")),
         parse_tz(groups["timezone"]) if groups["timezone"] else None,
     )
 
