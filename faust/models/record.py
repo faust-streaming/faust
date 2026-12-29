@@ -583,9 +583,12 @@ class Record(Model, abstract=True):  # type: ignore
         return f"self.{name}"
 
     def _derive(self, *objects: ModelT, **fields: Any) -> ModelT:
-        data = self.asdict()
-        for obj in objects:
-            data.update(cast(Record, obj).asdict())
+        # asdict() uses the names in serialized data (``output_name``) and leaves
+        # out excluded fields, so here we collect the values by field name.
+        data: Dict[str, Any] = {}
+        for obj in (self, *objects):
+            values = {field: getattr(obj, field) for field in obj._options.fields}
+            data.update(cast(Record, obj)._prepare_dict(values))
         return type(self)(**{**data, **fields})
 
     def to_representation(self) -> Mapping[str, Any]:

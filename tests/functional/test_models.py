@@ -536,6 +536,40 @@ def test_derive():
     assert b2.name == "bar"
 
 
+def test_derive__renamed_and_excluded_fields():
+    class X(Record):
+        location: str = StringField(input_name="in")
+        name: str = StringField(output_name="title")
+        note: str = StringField(exclude=True)
+        size: int = 0
+
+    x1 = X(location="query", name="foo", note="bar")
+    x2 = X(location="path", name="xuzzy", note="baz")
+
+    assert x1.derive(size=3) == X("query", "foo", "bar", 3)
+    assert x1.derive(location="body") == X("body", "foo", "bar")
+    assert x1.derive(x2, note="bar", size=3) == X("path", "xuzzy", "bar", 3)
+
+
+def test_derive__keeps_value_of_optional_excluded_field():
+    class X(Record):
+        name: str
+        note: str = StringField(exclude=True, required=False, default="none")
+
+    assert X("foo", note="bar").derive(name="baz") == X("baz", note="bar")
+
+
+def test_derive__uses_prepare_dict():
+    class Quote(Record):
+        ask_price: float = None
+        bid_price: float = None
+
+        def _prepare_dict(self, payload):
+            return {k: v for k, v in payload.items() if v is not None}
+
+    assert Quote(1.0, None).derive(Quote(None, 2.0)) == Quote(1.0, 2.0)
+
+
 def test_classvar_is_not_a_field():
     class PP(Record):
         x: int
