@@ -720,6 +720,45 @@ def test_too_many_arguments_raises_TypeError():
     assert "__init__() takes" in reason
 
 
+def test_related_model_with_field_named_type():
+    class Owner(Record):
+        type: str
+
+    class Repo(Record):
+        owner: Owner
+        parent: Optional[Owner] = None
+
+    class PrivateRepo(Repo):
+        password: str = ""
+
+    owner = Owner("user")
+    for model in (Repo, PrivateRepo):
+        repo = model.loads(model(owner=owner, parent=owner).dumps())
+        assert repo.owner == repo.parent == owner
+        assert model.owner.type.getattr(repo) == "user"
+        assert repr(model.owner) == f"<FieldDescriptor: {model.__name__}.owner: Owner>"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["exclude", "field", "ident", "input_name", "output_name", "parent", "type"],
+)
+def test_related_model_with_field_name_of_descriptor(name):
+    class Inner(Record):
+        __annotations__ = {name: str}
+
+    class Outer(Record):
+        inner: Inner
+        optional: Inner = None
+
+    outer = Outer.loads(Outer(inner=Inner("a")).dumps())
+    assert outer.inner == Inner("a")
+    assert getattr(outer.inner, name) == "a"
+    assert outer.optional is None
+    assert Outer.inner.parent is None
+    assert Outer.inner.getattr(outer) is outer.inner
+
+
 def test_fields_with_concrete_polymorphic_type__dict():
     class X(Record, isodates=True):
         foo: int

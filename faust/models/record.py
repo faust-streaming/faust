@@ -33,7 +33,7 @@ from faust.types.models import (
 from faust.utils import codegen
 
 from .base import Model
-from .fields import FieldDescriptor, field_for_type
+from .fields import RESERVED_NAMES, FieldDescriptor, field_for_type
 from .tags import Tag
 
 __all__ = ["Record"]
@@ -250,7 +250,8 @@ class Record(Model, abstract=True):  # type: ignore
                 default, needed = defaults[field], False
             except KeyError:
                 default, needed = None, True
-            descr = getattr(target, field, None)
+            reserved = parent is not None and field in RESERVED_NAMES
+            descr = None if reserved else getattr(target, field, None)
             if is_optional(typ):
                 target_type = remove_optional(typ)
             else:
@@ -287,7 +288,8 @@ class Record(Model, abstract=True):  # type: ignore
 
             for related_model in descr.related_models:
                 add_related_to_tagged_indices(field, related_model)
-            setattr(target, field, descr)
+            if not reserved:
+                setattr(target, field, descr)
             index[field] = descr
 
         options.secret_fields = frozenset(secret_fields)

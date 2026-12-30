@@ -43,6 +43,12 @@ __all__ = [
     "field_for_type",
 ]
 
+#: Attributes that a field descriptor needs for itself: the fields of a
+#: related model are not copied to the descriptor if they have these names.
+RESERVED_NAMES = frozenset(
+    {"exclude", "field", "ident", "input_name", "output_name", "parent"}
+)
+
 CharacterType = TypeVar("CharacterType", str, bytes)
 
 
@@ -179,6 +185,7 @@ class FieldDescriptor(  # type: ignore[misc,valid-type]
     #: Model types reachable from this field's type expression.
     related_models: Set[Type[ModelT]]
 
+    _field_type: Type[T]
     _to_python: Optional[Callable[[T], T]]
     _expr: Optional[TypeExpression]
 
@@ -207,6 +214,9 @@ class FieldDescriptor(  # type: ignore[misc,valid-type]
         self.required = required
         self.default = default
         self.parent = parent
+        # This copies the fields of a related model to this descriptor, so
+        # ``self.type`` changes if the model has a field named "type".
+        self._field_type = self.type
         self._copy_descriptors(self.type)
         if coerce is not None:
             self.coerce = coerce
@@ -238,7 +248,7 @@ class FieldDescriptor(  # type: ignore[misc,valid-type]
 
     def _prepare_type_expression(self) -> TypeExpression:
         expr = TypeExpression(
-            self.type,
+            self._field_type,
             user_types=self.options["model_coercions"],
             date_parser=self.date_parser,
         )
@@ -269,7 +279,7 @@ class FieldDescriptor(  # type: ignore[misc,valid-type]
             "field": self.field,
             "input_name": self.input_name,
             "output_name": self.output_name,
-            "type": self.type,
+            "type": self._field_type,
             "model": self.model,
             "required": self.required,
             "default": self.default,
@@ -346,7 +356,7 @@ class FieldDescriptor(  # type: ignore[misc,valid-type]
 
     def __repr__(self) -> str:
         default = "" if self.required else f" = {self.default!r}"
-        typ = getattr(self.type, "__name__", self.type)
+        typ = getattr(self._field_type, "__name__", self._field_type)
         return f"<{type(self).__name__}: {self.ident}: {typ}{default}>"
 
     @property
