@@ -47,7 +47,8 @@ class ReplyPromise(asyncio.Future):
         # to be sent with it. That way it can mark that part of the map
         # operation as completed.
         assert correlation_id == self.correlation_id
-        self.set_result(value)
+        if not self.done():  # may be cancelled by a timeout
+            self.set_result(value)
 
 
 class BarrierState(ReplyPromise):
@@ -112,7 +113,7 @@ class BarrierState(ReplyPromise):
         # ReplyConsumer calls this whenever a new reply is received.
         self._results.put_nowait(ReplyTuple(correlation_id, value))
         self.fulfilled += 1
-        if self.total:
+        if self.total and not self.done():
             if self.fulfilled >= self.total:
                 self.set_result(True)
                 self._results.put_nowait(None)  # always wake-up .iterate()
@@ -182,7 +183,9 @@ class ReplyConsumer(Service):
 
     async def _drain_replies(self, channel: ChannelT) -> None:
         async for reply in channel.stream():
-            for promise in self._waiting[reply.correlation_id]:
+            # Only the first reply is used: there may be more if the agent
+            # processed the message twice, or if it yields many values.
+            for promise in self._waiting.pop(reply.correlation_id, ()):
                 promise.fulfill(reply.correlation_id, maybe_model(reply.value))
 
     def _reply_topic(self, topic: str) -> TopicT:
