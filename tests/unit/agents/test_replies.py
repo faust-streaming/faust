@@ -246,6 +246,39 @@ class Test_ReplyConsumer:
         p3.fulfill.assert_called_once_with("id2", "value2")
         p4.fulfill.assert_called_once_with("id3", an_account)
 
+    @pytest.mark.asyncio
+    async def test_drain_replies__late_and_repeated_replies(self, *, c):
+        def reply(id):
+            return ReqRepResponse(key=None, value=id, correlation_id=id)
+
+        cancelled = ReplyPromise(reply_to="rt", correlation_id="id1")
+        cancelled.cancel()
+        p = ReplyPromise(reply_to="rt", correlation_id="id2")
+        barrier = BarrierState(reply_to="rt")
+        cancelled_barrier = BarrierState(reply_to="rt")
+        for b, ids in ((barrier, ("id3", "id4")), (cancelled_barrier, ("id5",))):
+            for id in ids:
+                b.add(ReplyPromise(reply_to="rt", correlation_id=id))
+                c._waiting[id].add(b)
+            b.finalize()
+        cancelled_barrier.cancel()
+        c._waiting["id1"].add(cancelled)
+        c._waiting["id2"].add(p)
+
+        ids = ["id1", "id2", "id2", "id3", "id3", "id5", "other"]
+        channel = Mock(
+            stream=Mock(return_value=self._response_stream(map(reply, ids))),
+        )
+        await c._drain_replies(channel)
+        assert p.result() == "id2"
+        assert not barrier.done()
+
+        channel.stream.return_value = self._response_stream([reply("id4")])
+        await c._drain_replies(channel)
+        assert barrier.done()
+        assert [r.value async for r in barrier.iterate()] == ["id3", "id4"]
+        assert not c._waiting
+
     async def _response_stream(self, responses):
         for response in responses:
             yield response
