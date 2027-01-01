@@ -282,9 +282,9 @@ class Test_WindowWrapper:
         assert w2.table is wtable.table
         assert w2._get_relative_timestamp is relative_to
 
-    def test_relative_to_now(self, *, table, wtable):
+    def test_relative_to_now(self, *, wtable, event, freeze_time):
         w2 = wtable.relative_to_now()
-        assert w2._get_relative_timestamp == wtable.table._relative_now
+        assert w2.get_timestamp(event) == freeze_time.time
 
     def test_relative_to_field(self, *, table, wtable):
         table._relative_field = Mock(name="_relative_field")

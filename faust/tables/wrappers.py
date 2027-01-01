@@ -1,6 +1,7 @@
 """Wrappers for windowed tables."""
 
 import operator
+import time
 import typing
 from datetime import datetime
 from typing import (
@@ -52,6 +53,10 @@ __all__ = [
     "WindowedKeysView",
     "WindowedValuesView",
 ]
+
+
+def _system_time(event: Optional[EventT] = None) -> float:
+    return time.time()
 
 
 class WindowedKeysView(KeysView):
@@ -365,7 +370,7 @@ class WindowWrapper(WindowWrapperT):
 
     def relative_to_now(self) -> WindowWrapperT:
         """Configure table to be time-relative to the system clock."""
-        return self.clone(relative_to=self.table._relative_now)
+        return self.clone(relative_to=_system_time)
 
     def relative_to_field(self, field: FieldDescriptorT) -> WindowWrapperT:
         """Configure table to be time-relative to a field in the stream.
