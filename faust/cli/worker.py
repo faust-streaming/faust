@@ -36,8 +36,9 @@ class worker(AppCommand):
     worker_options = [
         option(
             "--with-web/--without-web",
-            default=True,
-            help="Enable/disable web server and related components.",
+            default=None,
+            help="Enable/disable web server and related components "
+            "(default: the web_enabled setting)",
         ),
         option(
             "--web-port",
@@ -84,14 +85,15 @@ class worker(AppCommand):
     def _init_worker_options(
         self,
         *args: Any,
-        with_web: bool,
+        with_web: Optional[bool],
         web_port: Optional[int],
         web_bind: Optional[str],
         web_host: Optional[str],
         web_transport: Optional[URL],
         **kwargs: Any,
     ) -> None:
-        self.app.conf.web_enabled = with_web
+        if with_web is not None:
+            self.app.conf.web_enabled = with_web
         if web_port is not None:
             self.app.conf.web_port = web_port
         if web_bind:
